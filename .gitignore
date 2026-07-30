@@ -1,0 +1,8 @@
+/anetac
+/dist/
+/*.db
+/*.db-shm
+/*.db-wal
+/anetac.yaml
+/.tools/
+coverage.out

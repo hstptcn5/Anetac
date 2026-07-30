@@ -1,0 +1,43 @@
+version: 1
+
+database:
+  path: ./app.db
+  busy_timeout: 5s
+  poll_interval: 500ms
+  workers: 4
+  batch_size: 4
+  lease_duration: 45s
+  max_payload_bytes: 1048576
+  auto_init: false
+
+server:
+  listen: 127.0.0.1:8787
+  shutdown_timeout: 20s
+  api_key_env: ""
+
+logging:
+  level: info
+  format: text
+
+destinations:
+  local-demo:
+    url: http://127.0.0.1:9090/events
+    timeout: 5s
+    retry:
+      max_attempts: 8
+      base_delay: 500ms
+      max_delay: 30s
+      honor_retry_after: true
+
+  accounting:
+    url: https://example.com/hooks/accounting
+    timeout: 10s
+    headers:
+      Authorization: "Bearer ${ACCOUNTING_API_TOKEN}"
+    hmac:
+      secret_env: ACCOUNTING_WEBHOOK_SECRET
+    retry:
+      max_attempts: 8
+      base_delay: 1s
+      max_delay: 5m
+      honor_retry_after: true
