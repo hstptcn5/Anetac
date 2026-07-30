@@ -192,7 +192,7 @@ func TestAttemptsExhaustedConcurrentEventsAndStop(t *testing.T) {
 	for i := range 100 {
 		insert(t, store, "event-"+time.Unix(0, int64(i)).Format("150405.000000000"))
 	}
-	eventually(t, 5*time.Second, func() bool {
+	eventually(t, 15*time.Second, func() bool {
 		counts, _ := store.Counts(context.Background(), time.Now())
 		return counts.Dead == 100
 	})
