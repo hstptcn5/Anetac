@@ -1,7 +1,6 @@
 package retry
 
 import (
-	"math"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
@@ -25,25 +24,55 @@ func RetryableStatus(code int) bool {
 }
 
 func FullJitter(base, max time.Duration, attempt int, r Random) time.Duration {
-	if base <= 0 || max <= 0 || attempt <= 0 {
+	if base <= 0 || max <= 0 || attempt <= 0 || r == nil {
 		return 0
 	}
-	shift := min(attempt-1, 62)
-	capNS := float64(base) * math.Pow(2, float64(shift))
-	if capNS > float64(max) {
-		capNS = float64(max)
+	capDuration := min(base, max)
+	steps := attempt - 1
+	if steps > 63 {
+		steps = 63
 	}
-	capDuration := time.Duration(capNS)
-	if capDuration <= 0 {
-		capDuration = max
+	for range steps {
+		if capDuration >= max {
+			break
+		}
+		if capDuration > max-capDuration {
+			capDuration = max
+			break
+		}
+		capDuration += capDuration
 	}
-	return time.Duration(r.Int64N(int64(capDuration) + 1))
+	bound := int64(capDuration)
+	const maxInt64 = int64(^uint64(0) >> 1)
+	if bound == maxInt64 {
+		// Int64N cannot represent maxInt64+1. Excluding the single upper endpoint
+		// preserves practical full-jitter behavior without overflowing the bound.
+		return time.Duration(r.Int64N(bound))
+	}
+	return time.Duration(r.Int64N(bound + 1))
 }
 
 func ParseRetryAfter(value string, now time.Time, clamp time.Duration) (time.Duration, bool) {
 	value = strings.TrimSpace(value)
-	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
-		return min(time.Duration(seconds)*time.Second, clamp), true
+	if isDecimal(value) {
+		if clamp <= 0 {
+			return 0, true
+		}
+		seconds, err := strconv.ParseUint(value, 10, 64)
+		if err != nil {
+			// A syntactically valid delta-seconds value can only fail here by
+			// exceeding uint64. Such a delay is necessarily above any Duration.
+			return clamp, true
+		}
+		if seconds == 0 {
+			return 0, true
+		}
+		maxWholeSeconds := uint64(clamp / time.Second)
+		if seconds > maxWholeSeconds {
+			return clamp, true
+		}
+		delay := time.Duration(seconds) * time.Second
+		return min(delay, clamp), true
 	}
 	when, err := http.ParseTime(value)
 	if err != nil {
@@ -53,5 +82,20 @@ func ParseRetryAfter(value string, now time.Time, clamp time.Duration) (time.Dur
 	if delay < 0 {
 		delay = 0
 	}
+	if clamp <= 0 {
+		return 0, true
+	}
 	return min(delay, clamp), true
+}
+
+func isDecimal(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }

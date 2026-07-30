@@ -181,12 +181,13 @@ func (c Config) Validate(lookup func(string) (string, bool)) error {
 	if err != nil {
 		return fmt.Errorf("server.listen: %w", err)
 	}
-	if !isLoopback(host) {
-		if strings.TrimSpace(c.Server.APIKeyEnv) == "" {
-			return errors.New("server.api_key_env is required for non-loopback listen addresses")
-		}
-		if value, ok := lookup(c.Server.APIKeyEnv); !ok || value == "" {
-			return fmt.Errorf("server API key environment variable %s is not set", c.Server.APIKeyEnv)
+	apiKeyEnv := strings.TrimSpace(c.Server.APIKeyEnv)
+	if !isLoopback(host) && apiKeyEnv == "" {
+		return errors.New("server.api_key_env is required for non-loopback listen addresses")
+	}
+	if apiKeyEnv != "" {
+		if value, ok := lookup(apiKeyEnv); !ok || value == "" {
+			return fmt.Errorf("server API key environment variable %s is not set or empty", apiKeyEnv)
 		}
 	}
 	if c.Server.ShutdownTimeout.Duration <= 0 {
@@ -241,10 +242,14 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func (c Config) APIKey(lookup func(string) (string, bool)) string {
-	if c.Server.APIKeyEnv == "" {
-		return ""
+func (c Config) APIKey(lookup func(string) (string, bool)) (string, error) {
+	apiKeyEnv := strings.TrimSpace(c.Server.APIKeyEnv)
+	if apiKeyEnv == "" {
+		return "", nil
 	}
-	value, _ := lookup(c.Server.APIKeyEnv)
-	return value
+	value, ok := lookup(apiKeyEnv)
+	if !ok || value == "" {
+		return "", fmt.Errorf("server API key environment variable %s is not set or empty", apiKeyEnv)
+	}
+	return value, nil
 }

@@ -100,6 +100,8 @@ func (e *Engine) Start(parent context.Context) error {
 
 func (e *Engine) Ready() bool { return e.started.Load() }
 
+func (e *Engine) Done() <-chan struct{} { return e.workersDone }
+
 func (e *Engine) Stop(ctx context.Context) error {
 	e.stopOnce.Do(func() {
 		e.started.Store(false)
@@ -117,7 +119,6 @@ func (e *Engine) Stop(ctx context.Context) error {
 		if e.deliveryCancel != nil {
 			e.deliveryCancel()
 		}
-		<-e.workersDone
 		return ctx.Err()
 	}
 }
@@ -182,19 +183,19 @@ func (e *Engine) process(ctx context.Context, event model.Event) {
 	attempt := event.Attempts + 1
 	destination, exists := e.cfg.Destinations[event.Destination]
 	if !exists {
-		e.finalize(event, attempt, started, httpdelivery.Result{
+		e.finalize(ctx, event, attempt, started, httpdelivery.Result{
 			Code: "destination_not_found", Summary: "destination alias is not configured",
 		}, false)
 		return
 	}
 	if !json.Valid(event.Payload) {
-		e.finalize(event, attempt, started, httpdelivery.Result{
+		e.finalize(ctx, event, attempt, started, httpdelivery.Result{
 			Code: "invalid_payload_json", Summary: "event payload is not valid JSON",
 		}, false)
 		return
 	}
 	if int64(len(event.Payload)) > e.cfg.Database.MaxPayloadBytes {
-		e.finalize(event, attempt, started, httpdelivery.Result{
+		e.finalize(ctx, event, attempt, started, httpdelivery.Result{
 			Code: "payload_too_large", Summary: "event payload exceeds configured maximum",
 		}, false)
 		return
@@ -205,10 +206,11 @@ func (e *Engine) process(ctx context.Context, event model.Event) {
 			"event_id", event.ID, "delivery_id", event.DeliveryID(), "destination", event.Destination)
 		return
 	}
-	e.finalize(event, attempt, started, result, result.Retryable)
+	e.finalize(ctx, event, attempt, started, result, result.Retryable)
 }
 
 func (e *Engine) finalize(
+	ctx context.Context,
 	event model.Event,
 	attempt int,
 	started time.Time,
@@ -254,7 +256,7 @@ func (e *Engine) finalize(
 		FinishedAtMS: finished.UnixMilli(), Outcome: outcome, HTTPStatus: result.HTTPStatus,
 		ErrorCode: codePtr, ErrorMessage: summaryPtr, NextAvailable: next,
 	}
-	err := e.store.Finalize(context.Background(), f)
+	err := e.store.Finalize(ctx, f)
 	if errors.Is(err, sqlite.ErrLeaseLost) {
 		e.metrics.Add("anetac_lease_lost_total", 1)
 		e.logger.Warn("lease ownership lost", "event_id", event.ID, "delivery_id", event.DeliveryID())

@@ -32,7 +32,23 @@ func (s Service) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	var eng *engine.Engine
+	engineStarted := false
+	defer func() {
+		if !engineStarted {
+			_ = store.Close()
+			return
+		}
+		select {
+		case <-eng.Done():
+			_ = store.Close()
+		default:
+			go func() {
+				<-eng.Done()
+				_ = store.Close()
+			}()
+		}
+	}()
 	if s.Config.Database.AutoInit {
 		if _, err := store.Initialize(ctx, time.Now().UTC()); err != nil {
 			return err
@@ -41,15 +57,19 @@ func (s Service) Run(ctx context.Context) error {
 	if err := store.ValidateSchema(ctx); err != nil {
 		return fmt.Errorf("schema validation failed (run `anetac init` or enable auto_init): %w", err)
 	}
+	apiKey, err := s.Config.APIKey(os.LookupEnv)
+	if err != nil {
+		return err
+	}
 	metrics := observability.New(s.Config.Database.Workers)
 	delivery := httpdelivery.New(s.Version)
-	eng := engine.New(s.Config, store, delivery, clock.Real{}, retry.Source{}, metrics,
+	eng = engine.New(s.Config, store, delivery, clock.Real{}, retry.Source{}, metrics,
 		s.Logger, s.InstanceID)
 	if err := eng.Start(ctx); err != nil {
 		return err
 	}
-	ops := server.New(s.Version, s.InstanceID, s.Config, store, metrics, eng.Ready,
-		s.Config.APIKey(os.LookupEnv))
+	engineStarted = true
+	ops := server.New(s.Version, s.InstanceID, s.Config, store, metrics, eng.Ready, apiKey)
 	httpServer := &http.Server{
 		Addr:              s.Config.Server.Listen,
 		Handler:           ops.Handler(),

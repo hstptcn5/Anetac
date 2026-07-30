@@ -77,13 +77,61 @@ func TestValidationRejectsUnsafeValues(t *testing.T) {
 	}
 }
 
-func TestNonLoopbackRequiresAPIKey(t *testing.T) {
-	data := strings.Replace(validConfig, "127.0.0.1:8787", "0.0.0.0:8787", 1)
-	if _, err := Parse([]byte(data), env(map[string]string{"TOKEN": "x"})); err == nil {
-		t.Fatal("non-loopback bind without API key was accepted")
+func TestOperationalAPIKeyValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		listen  string
+		keyEnv  string
+		values  map[string]string
+		wantErr bool
+	}{
+		{name: "loopback without configured key", listen: "127.0.0.1:8787"},
+		{name: "loopback with present key", listen: "127.0.0.1:8787", keyEnv: "OPS_KEY", values: map[string]string{"OPS_KEY": "secret"}},
+		{name: "loopback with missing key", listen: "127.0.0.1:8787", keyEnv: "OPS_KEY", wantErr: true},
+		{name: "loopback with empty key", listen: "127.0.0.1:8787", keyEnv: "OPS_KEY", values: map[string]string{"OPS_KEY": ""}, wantErr: true},
+		{name: "non-loopback without configured key", listen: "0.0.0.0:8787", wantErr: true},
+		{name: "non-loopback with present key", listen: "0.0.0.0:8787", keyEnv: "OPS_KEY", values: map[string]string{"OPS_KEY": "secret"}},
 	}
-	data = strings.Replace(data, `api_key_env: ""`, "api_key_env: OPS_KEY", 1)
-	if _, err := Parse([]byte(data), env(map[string]string{"TOKEN": "x", "OPS_KEY": "key"})); err != nil {
-		t.Fatal(err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := strings.Replace(validConfig, "127.0.0.1:8787", tt.listen, 1)
+			if tt.keyEnv != "" {
+				data = strings.Replace(data, `api_key_env: ""`, "api_key_env: "+tt.keyEnv, 1)
+			}
+			values := map[string]string{"TOKEN": "x"}
+			for name, value := range tt.values {
+				values[name] = value
+			}
+			cfg, err := Parse([]byte(data), env(values))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Parse() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil {
+				key, keyErr := cfg.APIKey(env(values))
+				if keyErr != nil {
+					t.Fatal(keyErr)
+				}
+				if tt.keyEnv == "" && key != "" {
+					t.Fatalf("unexpected key %q", key)
+				}
+				if tt.keyEnv != "" && key != "secret" {
+					t.Fatalf("resolved key = %q", key)
+				}
+			}
+		})
+	}
+}
+
+func TestAPIKeyLookupNeverFailsOpen(t *testing.T) {
+	cfg := Config{Server: Server{APIKeyEnv: "OPS_KEY"}}
+	for name, lookup := range map[string]func(string) (string, bool){
+		"missing": env(nil),
+		"empty":   env(map[string]string{"OPS_KEY": ""}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if key, err := cfg.APIKey(lookup); err == nil || key != "" {
+				t.Fatalf("APIKey() = %q, %v; want configuration error", key, err)
+			}
+		})
 	}
 }
