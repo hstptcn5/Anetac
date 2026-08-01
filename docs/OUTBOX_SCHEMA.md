@@ -20,6 +20,23 @@ INSERT INTO anetac_outbox (id, topic, destination, payload)
 VALUES (?, ?, ?, ?);
 ```
 
+Integrated producers may atomically add optional correlation metadata:
+
+```sql
+INSERT INTO anetac_outbox (
+    id, topic, destination, payload,
+    command_id, correlation_id, causation_id
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+```
+
+- `command_id`: receipt that created the event;
+- `correlation_id`: larger business-flow identifier;
+- `causation_id`: direct cause of the event.
+
+Migration 2 adds these nullable columns and bounded query indexes. Existing
+version-1 events migrate without data changes. Replay preserves all three
+values while incrementing only the delivery generation.
+
 Insert business data and the event in the same transaction. A committed business change then always has its committed event; a rolled-back change has neither.
 
 ## Relay-owned fields

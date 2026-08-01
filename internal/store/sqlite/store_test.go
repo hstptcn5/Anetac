@@ -39,17 +39,83 @@ func insertEvent(t *testing.T, store *Store, id string, created, available int64
 
 func TestMigrationIsIdempotentAndRejectsNewerSchema(t *testing.T) {
 	store, now := testStore(t)
-	if version, err := store.Initialize(context.Background(), now); err != nil || version != 1 {
+	if version, err := store.Initialize(context.Background(), now); err != nil || version != CurrentSchemaVersion {
 		t.Fatalf("idempotent migration: version=%d err=%v", version, err)
 	}
 	if err := store.ValidateSchema(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().Exec(`INSERT INTO anetac_schema_migrations(version,applied_at_ms) VALUES(2,?)`, now.UnixMilli()); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO anetac_schema_migrations(version,applied_at_ms) VALUES(3,?)`, now.UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Initialize(context.Background(), now); err == nil {
 		t.Fatal("newer schema was accepted")
+	}
+}
+
+func TestMigrationUpgradesVersionOneWithoutLosingEvents(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "v1.db"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Date(2026, 7, 30, 5, 0, 0, 0, time.UTC)
+	if _, err := store.DB().Exec(initialMigration); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(
+		`INSERT INTO anetac_schema_migrations(version,applied_at_ms) VALUES(1,?)`, now.UnixMilli(),
+	); err != nil {
+		t.Fatal(err)
+	}
+	insertEvent(t, store, "existing", now.UnixMilli(), now.UnixMilli())
+	version, err := store.Initialize(context.Background(), now.Add(time.Second))
+	if err != nil || version != CurrentSchemaVersion {
+		t.Fatalf("upgrade: version=%d err=%v", version, err)
+	}
+	event, err := store.Get(context.Background(), "existing")
+	if err != nil || event.ID != "existing" || event.CommandID != "" {
+		t.Fatalf("upgraded event: %+v err=%v", event, err)
+	}
+}
+
+func TestCorrelationMetadataSurvivesClaimAndReplay(t *testing.T) {
+	store, now := testStore(t)
+	_, err := store.DB().Exec(`
+		INSERT INTO anetac_outbox(
+			id,topic,destination,payload,created_at_ms,available_at_ms,updated_at_ms,
+			command_id,correlation_id,causation_id
+		) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		"correlated", "sale.completed", "accounting", `{}`, now.UnixMilli(), now.UnixMilli(),
+		now.UnixMilli(), "cmd_1", "checkout_1", "cmd_1",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := store.Claim(context.Background(), now, 1, time.Minute, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := claim.Events[0]
+	if event.CommandID != "cmd_1" || event.CorrelationID != "checkout_1" || event.CausationID != "cmd_1" {
+		t.Fatalf("claim lost correlation metadata: %+v", event)
+	}
+	status := 400
+	code := "http_4xx"
+	if err := store.Finalize(context.Background(), model.Finalize{
+		EventID: event.ID, LeaseOwner: "owner", Generation: 0, Attempt: 1,
+		Destination: event.Destination, StartedAtMS: now.UnixMilli(),
+		FinishedAtMS: now.Add(time.Second).UnixMilli(), Outcome: "permanent_failure",
+		HTTPStatus: &status, ErrorCode: &code,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := store.Replay(context.Background(), event.ID, now.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.CommandID != "cmd_1" || replayed.CorrelationID != "checkout_1" || replayed.CausationID != "cmd_1" {
+		t.Fatalf("replay lost correlation metadata: %+v", replayed)
 	}
 }
 
@@ -72,6 +138,22 @@ func TestClaimOrderingLeaseAndRecovery(t *testing.T) {
 	}
 	if reclaimed.Recovered != 1 || reclaimed.Events[0].ID != "evt_a" || reclaimed.Events[0].Attempts != 0 {
 		t.Fatalf("unexpected recovery: %+v", reclaimed)
+	}
+}
+
+func TestClaimDoesNotReturnAnExistingInFlightLeaseForSameOwner(t *testing.T) {
+	store, now := testStore(t)
+	insertEvent(t, store, "in-flight", now.UnixMilli(), now.UnixMilli())
+	first, err := store.Claim(context.Background(), now, 1, time.Minute, "stable-owner")
+	if err != nil || len(first.Events) != 1 {
+		t.Fatalf("first claim: %+v err=%v", first, err)
+	}
+	second, err := store.Claim(context.Background(), now.Add(time.Millisecond), 1, time.Minute, "stable-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Events) != 0 {
+		t.Fatalf("existing in-flight lease was returned as a new claim: %+v", second.Events)
 	}
 }
 

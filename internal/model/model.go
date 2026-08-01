@@ -29,6 +29,9 @@ type Event struct {
 	LastHTTPStatus *int            `json:"last_http_status,omitempty"`
 	LastErrorCode  *string         `json:"last_error_code,omitempty"`
 	LastError      *string         `json:"last_error,omitempty"`
+	CommandID      string          `json:"command_id,omitempty"`
+	CorrelationID  string          `json:"correlation_id,omitempty"`
+	CausationID    string          `json:"causation_id,omitempty"`
 	UpdatedAtMS    int64           `json:"updated_at_ms"`
 }
 
@@ -37,19 +40,23 @@ func (e Event) DeliveryID() string {
 }
 
 type Envelope struct {
-	EventID    string          `json:"event_id"`
-	DeliveryID string          `json:"delivery_id"`
-	Generation int             `json:"generation"`
-	Topic      string          `json:"topic"`
-	CreatedAt  string          `json:"created_at"`
-	Payload    json.RawMessage `json:"payload"`
+	EventID       string          `json:"event_id"`
+	DeliveryID    string          `json:"delivery_id"`
+	Generation    int             `json:"generation"`
+	Topic         string          `json:"topic"`
+	CreatedAt     string          `json:"created_at"`
+	Payload       json.RawMessage `json:"payload"`
+	CommandID     string          `json:"command_id,omitempty"`
+	CorrelationID string          `json:"correlation_id,omitempty"`
+	CausationID   string          `json:"causation_id,omitempty"`
 }
 
 func (e Event) Envelope() Envelope {
 	return Envelope{
 		EventID: e.ID, DeliveryID: e.DeliveryID(), Generation: e.Generation,
 		Topic: e.Topic, CreatedAt: time.UnixMilli(e.CreatedAtMS).UTC().Format(time.RFC3339Nano),
-		Payload: e.Payload,
+		Payload: e.Payload, CommandID: e.CommandID, CorrelationID: e.CorrelationID,
+		CausationID: e.CausationID,
 	}
 }
 

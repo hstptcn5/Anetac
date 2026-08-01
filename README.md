@@ -162,6 +162,12 @@ Anetac sends `POST` with a stable JSON envelope:
 
 Important headers include `Idempotency-Key`, `X-Anetac-Event-ID`, `X-Anetac-Delivery-ID`, `X-Anetac-Generation`, `X-Anetac-Topic`, and `X-Anetac-Attempt`. Optional HMAC-SHA256 signing adds `X-Anetac-Timestamp` and `X-Anetac-Signature`.
 
+Outbox rows may also carry optional `command_id`, `correlation_id`, and
+`causation_id`. When present, Anetac preserves them through claims, retries,
+dead letters, and replay; includes them in the JSON envelope; and sends
+`X-Catena-Command-ID`, `X-Correlation-ID`, and `X-Causation-ID`. Ordinary
+producers can leave these columns null. Anetac never requires Catena.
+
 ## Retry, dead letters, and replay
 
 All `2xx` responses succeed. Anetac retries transport errors and HTTP `408`, `425`, `429`, and `5xx` using exponential backoff with full jitter. Valid `Retry-After` values on `429` and `503` are honored when enabled.

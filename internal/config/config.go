@@ -84,6 +84,7 @@ var protectedHeaders = []string{
 	"Host", "Content-Length", "Content-Type", "User-Agent", "Idempotency-Key",
 	"X-Anetac-Event-ID", "X-Anetac-Delivery-ID", "X-Anetac-Generation",
 	"X-Anetac-Topic", "X-Anetac-Attempt", "X-Anetac-Timestamp", "X-Anetac-Signature",
+	"X-Catena-Command-ID", "X-Correlation-ID", "X-Causation-ID",
 }
 
 func Load(path string) (Config, error) {
