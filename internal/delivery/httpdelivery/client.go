@@ -96,6 +96,15 @@ func (c *Client) BuildRequest(
 	req.Header.Set("X-Anetac-Topic", event.Topic)
 	req.Header.Set("X-Anetac-Attempt", strconv.Itoa(attempt))
 	req.Header.Set("Idempotency-Key", event.DeliveryID())
+	if event.CommandID != "" {
+		req.Header.Set("X-Catena-Command-ID", event.CommandID)
+	}
+	if event.CorrelationID != "" {
+		req.Header.Set("X-Correlation-ID", event.CorrelationID)
+	}
+	if event.CausationID != "" {
+		req.Header.Set("X-Causation-ID", event.CausationID)
+	}
 	for name, value := range destination.Headers {
 		req.Header.Set(name, value)
 	}

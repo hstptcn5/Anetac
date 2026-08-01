@@ -20,6 +20,7 @@ func testEvent() model.Event {
 		ID: "evt_1", Topic: "order.created", Destination: "demo",
 		Payload: json.RawMessage(`{"order_id":"o1"}`), Generation: 0,
 		CreatedAtMS: time.Date(2026, 7, 30, 5, 0, 0, 0, time.UTC).UnixMilli(),
+		CommandID:   "cmd_1", CorrelationID: "flow_1", CausationID: "cmd_1",
 	}
 }
 
@@ -56,13 +57,16 @@ func TestStatusClassification(t *testing.T) {
 func TestStableBodyHeadersAndHMAC(t *testing.T) {
 	var mu sync.Mutex
 	var bodies [][]byte
-	var keys, attempts []string
+	var keys, attempts, commands, correlations, causations []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		bodies = append(bodies, body)
 		keys = append(keys, r.Header.Get("Idempotency-Key"))
 		attempts = append(attempts, r.Header.Get("X-Anetac-Attempt"))
+		commands = append(commands, r.Header.Get("X-Catena-Command-ID"))
+		correlations = append(correlations, r.Header.Get("X-Correlation-ID"))
+		causations = append(causations, r.Header.Get("X-Causation-ID"))
 		mu.Unlock()
 		if !Verify([]byte("secret"), r.Header.Get("X-Anetac-Timestamp"), body,
 			r.Header.Get("X-Anetac-Signature")) {
@@ -89,6 +93,10 @@ func TestStableBodyHeadersAndHMAC(t *testing.T) {
 	}
 	if attempts[0] != "1" || attempts[1] != "2" {
 		t.Fatalf("attempt headers: %v", attempts)
+	}
+	if commands[0] != "cmd_1" || correlations[0] != "flow_1" || causations[0] != "cmd_1" {
+		t.Fatalf("correlation headers missing: command=%v correlation=%v causation=%v",
+			commands, correlations, causations)
 	}
 }
 

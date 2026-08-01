@@ -17,5 +17,14 @@ CREATE TABLE IF NOT EXISTS anetac_outbox (
     last_http_status INTEGER,
     last_error_code TEXT,
     last_error TEXT,
+    command_id TEXT,
+    correlation_id TEXT,
+    causation_id TEXT,
     updated_at_ms INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER) * 1000)
 );
+
+CREATE INDEX IF NOT EXISTS idx_anetac_outbox_command
+    ON anetac_outbox(command_id, created_at_ms, id);
+
+CREATE INDEX IF NOT EXISTS idx_anetac_outbox_correlation
+    ON anetac_outbox(correlation_id, created_at_ms, id);

@@ -13,7 +13,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const CurrentSchemaVersion = 1
+const CurrentSchemaVersion = 2
 
 var (
 	ErrLeaseLost    = errors.New("lease ownership lost")
@@ -23,6 +23,9 @@ var (
 
 //go:embed migrations/001_initial.sql
 var initialMigration string
+
+//go:embed migrations/002_correlation.sql
+var correlationMigration string
 
 type Store struct {
 	db *sql.DB
@@ -64,26 +67,39 @@ func (s *Store) Initialize(ctx context.Context, now time.Time) (int, error) {
 	if version > CurrentSchemaVersion {
 		return version, fmt.Errorf("database schema version %d is newer than supported version %d", version, CurrentSchemaVersion)
 	}
-	if version == CurrentSchemaVersion {
-		return version, nil
+	if version < 1 {
+		if err := s.applyMigration(ctx, 1, initialMigration, now); err != nil {
+			return version, err
+		}
+		version = 1
 	}
+	if version < 2 {
+		if err := s.applyMigration(ctx, 2, correlationMigration, now); err != nil {
+			return version, err
+		}
+		version = 2
+	}
+	return version, nil
+}
+
+func (s *Store) applyMigration(ctx context.Context, version int, migration string, now time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("begin migration: %w", err)
+		return fmt.Errorf("begin migration %d: %w", version, err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, initialMigration); err != nil {
-		return 0, fmt.Errorf("apply migration 1: %w", err)
+	if _, err := tx.ExecContext(ctx, migration); err != nil {
+		return fmt.Errorf("apply migration %d: %w", version, err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO anetac_schema_migrations(version, applied_at_ms) VALUES(?, ?)`,
-		CurrentSchemaVersion, now.UTC().UnixMilli()); err != nil {
-		return 0, fmt.Errorf("record migration: %w", err)
+		version, now.UTC().UnixMilli()); err != nil {
+		return fmt.Errorf("record migration %d: %w", version, err)
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit migration: %w", err)
+		return fmt.Errorf("commit migration %d: %w", version, err)
 	}
-	return CurrentSchemaVersion, nil
+	return nil
 }
 
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
@@ -107,6 +123,7 @@ func (s *Store) ValidateSchema(ctx context.Context) error {
 		"anetac_outbox", "anetac_delivery_attempts",
 		"idx_anetac_outbox_dispatch", "idx_anetac_outbox_lease",
 		"idx_anetac_outbox_destination", "idx_anetac_attempts_event", "idx_anetac_attempts_finished",
+		"idx_anetac_outbox_command", "idx_anetac_outbox_correlation",
 	}
 	for _, name := range required {
 		var found string
@@ -170,6 +187,7 @@ func (s *Store) Claim(ctx context.Context, now time.Time, limit int, lease time.
 		return ClaimResult{}, fmt.Errorf("close claim candidates: %w", err)
 	}
 	recovered := 0
+	claimedIDs := make([]string, 0, len(candidates))
 	for _, c := range candidates {
 		result, err := conn.ExecContext(ctx, `
 			UPDATE anetac_outbox
@@ -182,16 +200,28 @@ func (s *Store) Claim(ctx context.Context, now time.Time, limit int, lease time.
 			return ClaimResult{}, fmt.Errorf("claim event %s: %w", c.id, err)
 		}
 		affected, _ := result.RowsAffected()
-		if affected == 1 && c.status == model.StatusProcessing {
-			recovered++
+		if affected == 1 {
+			claimedIDs = append(claimedIDs, c.id)
+			if c.status == model.StatusProcessing {
+				recovered++
+			}
 		}
 	}
-	events, err := queryEvents(ctx, conn, `
-		SELECT `+eventColumns+` FROM anetac_outbox
-		WHERE status='processing' AND lease_owner=?
-		ORDER BY available_at_ms, created_at_ms, id`, owner)
-	if err != nil {
-		return ClaimResult{}, err
+	var events []model.Event
+	if len(claimedIDs) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(claimedIDs)), ",")
+		args := make([]any, 0, len(claimedIDs)+1)
+		args = append(args, owner)
+		for _, id := range claimedIDs {
+			args = append(args, id)
+		}
+		events, err = queryEvents(ctx, conn, `
+			SELECT `+eventColumns+` FROM anetac_outbox
+			WHERE status='processing' AND lease_owner=? AND id IN (`+placeholders+`)
+			ORDER BY available_at_ms, created_at_ms, id`, args...)
+		if err != nil {
+			return ClaimResult{}, err
+		}
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return ClaimResult{}, fmt.Errorf("commit claim: %w", err)
@@ -378,7 +408,7 @@ func (s *Store) Counts(ctx context.Context, now time.Time) (model.Counts, error)
 
 const eventColumns = `id,topic,destination,payload,status,generation,attempts,created_at_ms,
 	available_at_ms,lease_owner,lease_until_ms,delivered_at_ms,last_http_status,last_error_code,
-	last_error,updated_at_ms`
+	last_error,command_id,correlation_id,causation_id,updated_at_ms`
 
 type queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -394,12 +424,17 @@ func queryEvents(ctx context.Context, q queryer, query string, args ...any) ([]m
 	for rows.Next() {
 		var e model.Event
 		var payload string
+		var commandID, correlationID, causationID sql.NullString
 		if err := rows.Scan(&e.ID, &e.Topic, &e.Destination, &payload, &e.Status, &e.Generation,
 			&e.Attempts, &e.CreatedAtMS, &e.AvailableAtMS, &e.LeaseOwner, &e.LeaseUntilMS,
-			&e.DeliveredAtMS, &e.LastHTTPStatus, &e.LastErrorCode, &e.LastError, &e.UpdatedAtMS); err != nil {
+			&e.DeliveredAtMS, &e.LastHTTPStatus, &e.LastErrorCode, &e.LastError, &commandID,
+			&correlationID, &causationID, &e.UpdatedAtMS); err != nil {
 			return nil, fmt.Errorf("scan event: %w", err)
 		}
 		e.Payload = []byte(payload)
+		e.CommandID = commandID.String
+		e.CorrelationID = correlationID.String
+		e.CausationID = causationID.String
 		events = append(events, e)
 	}
 	return events, rows.Err()

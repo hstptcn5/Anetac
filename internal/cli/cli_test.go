@@ -18,7 +18,7 @@ func TestVersionAndInitialize(t *testing.T) {
 	out.Reset()
 	db := filepath.Join(t.TempDir(), "cli.db")
 	code = Run([]string{"init", "--db", db}, strings.NewReader(""), &out, &errOut, Build{})
-	if code != 0 || !strings.Contains(out.String(), "version 1") {
+	if code != 0 || !strings.Contains(out.String(), "version 2") {
 		t.Fatalf("init: code=%d out=%s err=%s", code, out.String(), errOut.String())
 	}
 }

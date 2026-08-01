@@ -1,5 +1,10 @@
 # Delivery guarantees
 
+Optional command, correlation, and causation metadata is part of the stable
+delivery envelope and request headers. It does not change Anetac's at-least-once
+guarantee or make correlation identifiers deduplication keys. The stable
+`Idempotency-Key` remains `<event_id>:<generation>`.
+
 Anetac provides at-least-once HTTP delivery. It never claims exactly-once delivery.
 
 The producer creates an immutable event ID. Anetac combines that ID with the generation as `<event-id>:<generation>`. Automatic retries retain the generation, request body, delivery ID, and `Idempotency-Key`. A receiver should durably deduplicate this value before applying side effects.
