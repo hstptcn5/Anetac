@@ -218,7 +218,11 @@ func classifyTransport(err error) (string, bool) {
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) {
-		return "transport_error", netErr.Timeout() || netErr.Temporary()
+		// A transport can be safe to retry even when net.Error reports neither
+		// Timeout nor Temporary. Windows connectex connection-refused errors are
+		// one example; treating them as permanent would dead-letter an event
+		// before a temporarily offline receiver can recover.
+		return "transport_error", true
 	}
 	lower := strings.ToLower(err.Error())
 	if strings.Contains(lower, "tls") || strings.Contains(lower, "certificate") {

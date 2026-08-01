@@ -54,6 +54,19 @@ func TestStatusClassification(t *testing.T) {
 	}
 }
 
+type nonTemporaryNetError struct{}
+
+func (nonTemporaryNetError) Error() string   { return "connect failed" }
+func (nonTemporaryNetError) Timeout() bool   { return false }
+func (nonTemporaryNetError) Temporary() bool { return false }
+
+func TestNonTemporaryNetworkErrorIsRetryable(t *testing.T) {
+	code, retryable := classifyTransport(nonTemporaryNetError{})
+	if code != "transport_error" || !retryable {
+		t.Fatalf("got code=%q retryable=%v", code, retryable)
+	}
+}
+
 func TestStableBodyHeadersAndHMAC(t *testing.T) {
 	var mu sync.Mutex
 	var bodies [][]byte
